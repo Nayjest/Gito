@@ -80,6 +80,27 @@ def test_env_project_config_path_overrides(tmp_path, monkeypatch):
     assert ProjectConfig.load(config_path=project).retries == 42
 
 
+def test_load_uses_working_folder(tmp_path, monkeypatch):
+    """
+    In remote mode the repo is cloned into a temp folder and `Env.working_folder`
+    points at it, while the process CWD stays elsewhere. The project config of the
+    cloned repo still has to be picked up.
+    """
+    clone_dir = tmp_path / "clone"
+    (clone_dir / ".gito").mkdir(parents=True)
+    (clone_dir / ".gito" / "config.toml").write_text("retries = 99\n")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    monkeypatch.setattr(Env, "working_folder", str(clone_dir))
+    assert ProjectConfig.load().retries == 99
+
+    # local mode keeps reading the config relative to the current folder
+    monkeypatch.setattr(Env, "working_folder", ".")
+    assert ProjectConfig.load().retries != 99
+
+
 def test_merge_pipeline_steps():
     file = Path(__file__).parent / "fixtures" / "config-disable-jira.toml"
     cfg = ProjectConfig.load(config_path=file)
