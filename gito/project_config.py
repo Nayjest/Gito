@@ -98,7 +98,8 @@ class ProjectConfig:
         Load the project configuration from the specified path.
         A config path given via the `--project-config` CLI option takes precedence.
         If no path is provided, it defaults to the standard project config file path
-        (<current_project>/.gito/config.toml).
+        (<current_project>/.gito/config.toml), resolved against `Env.working_folder`
+        so that remote mode reads the config of the cloned repository.
         If the file exists, it merges the project-specific
         configuration with the bundled defaults.
         If not found, it uses only the defaults.
@@ -111,7 +112,11 @@ class ProjectConfig:
         github_env = detect_github_env()
         config["prompt_vars"] |= github_env | dict(github_env=github_env)
 
-        config_path = Path(Env.project_config_path or config_path or PROJECT_CONFIG_FILE_PATH)
+        config_path = Path(
+            Env.project_config_path
+            or config_path
+            or Path(Env.working_folder) / PROJECT_CONFIG_FILE_PATH
+        )
         if config_path.exists():
             logging.info(
                 f"Loading project-specific configuration from {mc.utils.file_link(config_path)}..."
