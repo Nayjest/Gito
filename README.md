@@ -227,6 +227,13 @@ gito review
 > Files that are not staged for commit will be ignored.  
 > See `gito --help` for more options.
 
+**Reviewing another branch without switching branches**
+
+Use `gito review --what feature --against main` to review the local `feature` branch.
+The diff, numbered file contents and affected code snippets come from the selected
+ref, even if you have uncommitted changes on the current branch. You can also pass
+a commit SHA to `--what`.
+
 **Reviewing specific files in full**
 
 To review the entire content of selected files as they are in your working copy (not just the changes), combine `--all` (whole codebase) with `--filters`:

@@ -1,11 +1,12 @@
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import git
 import pytest
 
 from gito.constants import REFS_VALUE_ALL
-from gito.core import MergeBaseError, get_diff
+from gito.core import MergeBaseError, get_diff, get_target_lines, provide_affected_code_blocks
 
 
 def commit_file(repo, path, content, message):
@@ -35,6 +36,44 @@ def test_merge_base_diff_includes_only_feature_changes(diverged_repo):
     diff = get_diff(diverged_repo, what="feature", against="main")
 
     assert [patched_file.path for patched_file in diff] == ["feature_only.txt"]
+
+
+def test_review_reads_added_file_from_other_branch(diverged_repo):
+    diff = get_diff(diverged_repo, what="feature", against="main")
+    lines = get_target_lines(
+        diverged_repo, SimpleNamespace(max_code_tokens=1000), diff, what="feature"
+    )
+
+    assert lines == {"feature_only.txt": "1: feature\n"}
+
+
+def test_review_context_and_affected_code_use_same_commit(diverged_repo):
+    repo = diverged_repo
+    repo.git.checkout("feature")
+    commit_file(repo, "shared.txt", "reviewed\n", "Modify file")
+    target = repo.head.commit.hexsha
+    repo.git.checkout("main")
+    (Path(repo.working_tree_dir) / "shared.txt").write_text("local\n", encoding="utf-8")
+
+    diff = get_diff(repo, what=target, against="feature~1", use_merge_base=False)
+    lines = get_target_lines(repo, SimpleNamespace(max_code_tokens=1000), diff, what=target)
+    assert lines["shared.txt"] == "1: reviewed\n"
+
+    span = {"start_line": 1, "end_line": 1}
+    issues = {"shared.txt": [{"affected_lines": [span]}]}
+    provide_affected_code_blocks(issues, repo, what=target)
+    assert span["affected_code"] == "1: reviewed"
+    assert repo.active_branch.name == "main"
+
+
+@pytest.mark.parametrize("what", [None, "INDEX", REFS_VALUE_ALL])
+def test_local_review_keeps_working_tree_context(diverged_repo, what):
+    repo = diverged_repo
+    (Path(repo.working_tree_dir) / "shared.txt").write_text("local\n", encoding="utf-8")
+    diff = get_diff(repo, what=what, against="main")
+    lines = get_target_lines(repo, SimpleNamespace(max_code_tokens=1000), diff, what=what)
+
+    assert lines["shared.txt"] == "1: local\n"
 
 
 def test_direct_diff_remains_an_explicit_opt_in(diverged_repo):

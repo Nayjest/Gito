@@ -30,6 +30,11 @@ def review_subject_is_index(what):
     return not what or what == "INDEX"
 
 
+def _review_ref(what: str | None) -> str | None:
+    """Local and full-codebase reviews use the working tree, other targets name a Git tree."""
+    return None if review_subject_is_index(what) or what == REFS_VALUE_ALL else what
+
+
 def is_binary_file(repo: Repo, file_path: str, ref: str | None = None) -> bool:
     """
     Check if a file is binary by attempting to read it as text.
@@ -241,7 +246,7 @@ def filter_diff(
     return files
 
 
-def read_file(repo: Repo, file: str, use_local_files: bool = False) -> str:
+def read_file(repo: Repo, file: str, use_local_files: bool = False, ref: str | None = None) -> str:
     if use_local_files:
         file_path = Path(repo.working_tree_dir) / file
         try:
@@ -249,11 +254,16 @@ def read_file(repo: Repo, file: str, use_local_files: bool = False) -> str:
         except (FileNotFoundError, UnicodeDecodeError) as e:
             logging.warning(f"Could not read file {file} from working directory: {e}")
 
-    # Read from HEAD (committed version)
-    return repo.tree()[file].data_stream.read().decode("utf-8")
+    return repo.tree(ref or "HEAD")[file].data_stream.read().decode("utf-8")
 
 
-def file_lines(repo: Repo, file: str, max_tokens: int = None, use_local_files: bool = False) -> str:
+def file_lines(
+    repo: Repo,
+    file: str,
+    max_tokens: int = None,
+    use_local_files: bool = False,
+    ref: str | None = None,
+) -> str:
     """
     Read file content and return it with line numbers.
     If max_tokens is specified, trims the content to fit within the token limit.
@@ -262,10 +272,11 @@ def file_lines(repo: Repo, file: str, max_tokens: int = None, use_local_files: b
         file (str): The file path to read.
         max_tokens (int, optional): Maximum number of tokens to return. Defaults to None.
         use_local_files (bool): Whether to read from local working directory first.
+        ref (str, optional): Git revision to read for committed files. Defaults to HEAD.
     Returns:
         str: The file content with line numbers.
     """
-    text = read_file(repo=repo, file=file, use_local_files=use_local_files)
+    text = read_file(repo=repo, file=file, use_local_files=use_local_files, ref=ref)
     lines = [f"{i + 1}: {line}\n" for i, line in enumerate(text.splitlines())]
     if max_tokens:
         lines, removed_qty = mc.tokenizing.fit_to_token_size(lines, max_tokens)
@@ -363,13 +374,15 @@ def get_target_lines(
     Get the lines of code for each file in the diff.
     Returns a dictionary mapping file paths to their respective lines of code.
     """
+    ref = _review_ref(what)
     lines = {
         file_diff.path: (
             file_lines(
                 repo,
                 file_diff.path,
                 config.max_code_tokens - mc.tokenizing.num_tokens_from_string(str(file_diff)),
-                use_local_files=review_subject_is_index(what) or what == REFS_VALUE_ALL,
+                use_local_files=ref is None,
+                ref=ref,
             )
             if file_diff.target_file != DEV_NULL or what == REFS_VALUE_ALL
             else ""
@@ -402,7 +415,9 @@ def _prepare(
     return repo, cfg, diff, lines
 
 
-def get_affected_code_block(repo: Repo, file: str, start_line: int, end_line: int) -> str | None:
+def get_affected_code_block(
+    repo: Repo, file: str, start_line: int, end_line: int, ref: str | None = None
+) -> str | None:
     if not start_line or not end_line:
         return None
     try:
@@ -410,7 +425,7 @@ def get_affected_code_block(repo: Repo, file: str, start_line: int, end_line: in
             start_line = int(start_line)
         if isinstance(end_line, str):
             end_line = int(end_line)
-        lines = file_lines(repo, file, max_tokens=None, use_local_files=True)
+        lines = file_lines(repo, file, use_local_files=ref is None, ref=ref)
         if lines:
             lines = [""] + lines.splitlines()
             return "\n".join(lines[start_line : end_line + 1])
@@ -421,7 +436,9 @@ def get_affected_code_block(repo: Repo, file: str, start_line: int, end_line: in
     return None
 
 
-def provide_affected_code_blocks(issues: dict, repo: Repo, processing_warnings: list = None):
+def provide_affected_code_blocks(
+    issues: dict, repo: Repo, processing_warnings: list = None, what: str | None = None
+):
     """
     For each issue, fetch the affected code text block
     and add it to the issue data.
@@ -432,7 +449,11 @@ def provide_affected_code_blocks(issues: dict, repo: Repo, processing_warnings: 
                 for i in issue.get("affected_lines", []):
                     file_name = i.get("file", issue.get("file", file))
                     if block := get_affected_code_block(
-                        repo, file_name, i.get("start_line"), i.get("end_line")
+                        repo,
+                        file_name,
+                        i.get("start_line"),
+                        i.get("end_line"),
+                        ref=_review_ref(what),
                     ):
                         i["affected_code"] = block
             except Exception as e:
@@ -548,7 +569,7 @@ async def review(
             responses[i] = []
 
     issues = {file.path: issues for file, issues in zip(diff, responses) if issues}
-    provide_affected_code_blocks(issues, repo, processing_warnings)
+    provide_affected_code_blocks(issues, repo, processing_warnings, what=target.what)
     exec(cfg.post_process, {"mc": mc, **locals()})
     out_folder = Path(out_folder or repo.working_tree_dir)
     out_folder.mkdir(parents=True, exist_ok=True)
